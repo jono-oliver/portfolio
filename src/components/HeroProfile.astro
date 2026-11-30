@@ -104,32 +104,38 @@ const bioParagraphs = [bioLead, bioRest].filter(Boolean).map(toRuns);
           </span>
         </p>
 
-        <ul
-          class="mt-3 flex flex-col items-start gap-y-1 text-sm text-muted sm:mt-1 sm:text-base md:flex-row md:flex-wrap md:items-center md:gap-x-4 lg:text-lg"
-          aria-label="Focus areas"
+        <!-- Focus areas typed out at a terminal prompt under the job role:
+             each one types in, holds, backspaces, then the next. Invisible
+             copies of every area share the grid cell with the typed text,
+             so the line keeps the size of the longest and nothing below
+             moves. Screen readers get the full list instead. -->
+        <div
+          class="mt-3 flex items-start gap-3 font-mono text-base text-muted sm:text-lg lg:mt-4 lg:text-xl"
+          data-reveal="up"
+          style="--reveal-delay: 320ms"
+          data-focus-rotator
+          data-items={JSON.stringify(highlights.map((point) => point.full))}
         >
-          {
-            highlights.map((point, i) => (
-              <li
-                class="inline-flex items-center gap-2.5 whitespace-nowrap md:gap-4"
-                data-reveal="up"
-                style={`--reveal-delay: ${320 + i * 90}ms`}
-              >
-                {/* Stacked below md with a marker on every point; from md
-                    up it's one row with markers only between points */}
-                <span
-                  class:list={[
-                    "block h-1.5 w-1.5 shrink-0 bg-accent-text",
-                    i === 0 && "md:hidden",
-                  ]}
-                  aria-hidden="true"
-                />
-
-                <span>{point.full}</span>
-              </li>
-            ))
-          }
-        </ul>
+          <ul class="sr-only" aria-label="Focus areas">
+            {highlights.map((point) => <li>{point.full}</li>)}
+          </ul>
+          <span class="font-semibold text-accent-text" aria-hidden="true"
+            >&gt;</span
+          >
+          <span class="grid" aria-hidden="true">
+            {
+              highlights.map((point) => (
+                <span class="invisible [grid-area:1/1]">
+                  {point.full}&nbsp;
+                </span>
+              ))
+            }
+            <span class="[grid-area:1/1]"
+              ><span data-focus-text>{highlights[0]?.full}</span><span
+                class="focus-cursor bg-accent-text"></span></span
+            >
+          </span>
+        </div>
 
         <!-- The bio as a quote: one colour, an oversized accent opening mark
              above an accent rule -->
@@ -241,3 +247,133 @@ const bioParagraphs = [bioLead, bioRest].filter(Boolean).map(toRuns);
     </div>
   </section>
 </div>
+
+<style>
+  /* Block cursor in the accent colour. Solid while typing, blinking while
+     it waits. */
+  .focus-cursor {
+    display: inline-block;
+    width: 0.6em;
+    height: 1.1em;
+    margin-left: 0.15em;
+    vertical-align: -0.2em;
+    animation: focus-blink 1s steps(1) infinite;
+  }
+
+  [data-focus-rotator][data-typing] .focus-cursor {
+    animation: none;
+  }
+
+  @keyframes focus-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .focus-cursor {
+      animation: none;
+    }
+  }
+</style>
+
+<script>
+  const TYPE_MS = 55;
+  const DELETE_MS = 28;
+  const HOLD_MS = 2200;
+  const GAP_MS = 350;
+
+  let teardown: (() => void)[] = [];
+
+  function initTyper(root: HTMLElement) {
+    const output = root.querySelector<HTMLElement>("[data-focus-text]");
+    const items: string[] = JSON.parse(root.dataset.items ?? "[]");
+    if (!output || items.length < 2) return;
+
+    const reduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+
+    let index = 0;
+    let text = items[0];
+    let phase: "hold" | "delete" | "type" = "hold";
+    let paused = false;
+    let onScreen = true;
+    let timer = 0;
+
+    const schedule = (ms: number) => {
+      timer = window.setTimeout(step, ms);
+    };
+
+    function step() {
+      // Hold still while hovered, off screen or in a background tab
+      if (paused || !onScreen || document.hidden) return schedule(200);
+
+      // Reduced motion: swap whole areas, no typing
+      if (reduced) {
+        index = (index + 1) % items.length;
+        output!.textContent = items[index];
+        return schedule(HOLD_MS + 800);
+      }
+
+      const target = items[index];
+      if (phase === "hold") {
+        phase = "delete";
+        root.dataset.typing = "";
+        return schedule(DELETE_MS);
+      }
+      if (phase === "delete") {
+        if (text.length) {
+          text = text.slice(0, -1);
+          output!.textContent = text;
+          return schedule(DELETE_MS);
+        }
+        index = (index + 1) % items.length;
+        phase = "type";
+        return schedule(GAP_MS);
+      }
+      // Typing
+      if (text.length < target.length) {
+        text = target.slice(0, text.length + 1);
+        output!.textContent = text;
+        return schedule(TYPE_MS);
+      }
+      phase = "hold";
+      delete root.dataset.typing;
+      schedule(HOLD_MS);
+    }
+
+    // The first area is already on screen, so start by holding it
+    schedule(HOLD_MS + 600);
+
+    const pause = () => (paused = true);
+    const resume = () => (paused = false);
+    root.addEventListener("pointerenter", pause);
+    root.addEventListener("pointerleave", resume);
+
+    const observer = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+    });
+    observer.observe(root);
+
+    teardown.push(() => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+      root.removeEventListener("pointerenter", pause);
+      root.removeEventListener("pointerleave", resume);
+    });
+  }
+
+  const destroy = () => {
+    teardown.forEach((fn) => fn());
+    teardown = [];
+  };
+
+  document.addEventListener("astro:page-load", () => {
+    destroy();
+    document
+      .querySelectorAll<HTMLElement>("[data-focus-rotator]")
+      .forEach(initTyper);
+  });
+  document.addEventListener("astro:before-swap", destroy);
+</script>
